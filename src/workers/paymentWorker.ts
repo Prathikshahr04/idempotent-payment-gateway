@@ -1,3 +1,4 @@
+
 import { Worker } from "bullmq";
 import { redisConnection } from "../redisConnection.js";
 import { StripeProcessor } from "../stripeProcessor.js";
@@ -50,15 +51,35 @@ paymentWorker.on("completed", (job) => {
   console.log(`Job ${job.id} completed successfully`);
 });
 
+// Improved failure and retry logging
 paymentWorker.on("failed", async (job, error) => {
-  console.error(`Job ${job?.id} failed: ${error.message}`);
+  if (!job) {
+    console.error("Payment job failed:", error.message);
+    return;
+  }
 
-  // Mark the payment failed only after all retries are exhausted.
-  if (job && job.attemptsMade >= Number(job.opts.attempts ?? 1)) {
+  const maxAttempts = Number(job.opts.attempts ?? 1);
+
+  if (job.attemptsMade < maxAttempts) {
+    console.warn(
+      `Payment job ${job.id} failed on attempt ${job.attemptsMade}/${maxAttempts}. Retrying...`,
+    );
+    return;
+  }
+
+  console.error(
+    `Payment job ${job.id} permanently failed after ${job.attemptsMade} attempts.`,
+  );
+
+  try {
     await prisma.charge.update({
       where: { id: job.data.chargeId },
       data: { status: "failed" },
     });
+
+    console.log(`Charge ${job.data.chargeId} marked as failed.`);
+  } catch (dbError) {
+    console.error("Could not update failed charge:", dbError);
   }
 });
 

@@ -1,4 +1,3 @@
-
 import { randomUUID } from "node:crypto";
 import type { PaymentProcessor } from "./paymentProcessor.js";
 

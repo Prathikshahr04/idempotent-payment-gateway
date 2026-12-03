@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { IdempotencyConflictError } from "./errors.js";
 
-const MAX_ATTEMPTS = 50;
-const RETRY_DELAY_MS = 20;
+const MAX_ATTEMPTS = 200;
+const RETRY_DELAY_MS = 50;
 
 function hashPayload(payload: unknown): string {
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
