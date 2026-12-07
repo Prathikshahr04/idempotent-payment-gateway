@@ -1,29 +1,18 @@
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { prisma } from "../src/prismaClient.js";
 import { createApp } from "../src/server.js";
-import { paymentQueue } from "../src/queues/paymentQueue.js";
-
-// Mock BullMQ so tests don't need a real Redis queue.
-vi.mock("../src/queues/paymentQueue.js", () => ({
-  paymentQueue: {
-    add: vi.fn().mockResolvedValue({ id: "test-job" }),
-  },
-}));
 
 beforeEach(async () => {
-  vi.clearAllMocks();
-
+  await prisma.outboxEvent.deleteMany();
   await prisma.charge.deleteMany();
   await prisma.idempotencyKey.deleteMany();
 });
 
 describe("POST /charges", () => {
   it("requires an Idempotency-Key header", async () => {
-    const app = createApp();
-
-    const res = await request(app)
+    const res = await request(createApp())
       .post("/charges")
       .send({
         amount: 500,
@@ -35,9 +24,7 @@ describe("POST /charges", () => {
   });
 
   it("validates the request body", async () => {
-    const app = createApp();
-
-    const res = await request(app)
+    const res = await request(createApp())
       .post("/charges")
       .set("Idempotency-Key", "k1")
       .send({
@@ -49,9 +36,8 @@ describe("POST /charges", () => {
     expect(res.status).toBe(400);
   });
 
-  it("queues once and replays the same response on retry", async () => {
+  it("creates one charge and one outbox event", async () => {
     const app = createApp();
-
     const payload = {
       amount: 1500,
       currency: "usd",
@@ -65,7 +51,7 @@ describe("POST /charges", () => {
 
     expect(first.status).toBe(202);
     expect(first.headers["idempotent-replayed"]).toBe("false");
-    expect(first.body.status).toBe("queued");
+    expect(first.body.status).toBe("accepted");
 
     const second = await request(app)
       .post("/charges")
@@ -76,17 +62,20 @@ describe("POST /charges", () => {
     expect(second.headers["idempotent-replayed"]).toBe("true");
     expect(second.body).toEqual(first.body);
 
-    expect(paymentQueue.add).toHaveBeenCalledTimes(1);
-
     const charges = await prisma.charge.findMany({
       where: { idempotencyKey: "k-route-1" },
     });
 
+    const events = await prisma.outboxEvent.findMany({
+      where: { eventType: "payment.process" },
+    });
+
     expect(charges).toHaveLength(1);
+    expect(events).toHaveLength(1);
     expect(charges[0].status).toBe("pending");
   });
 
-  it("rejects the same key reused with a different payload", async () => {
+  it("rejects the same key with a different payload", async () => {
     const app = createApp();
 
     await request(app)
@@ -108,10 +97,12 @@ describe("POST /charges", () => {
       });
 
     expect(res.status).toBe(422);
-    expect(paymentQueue.add).toHaveBeenCalledTimes(1);
+
+    const events = await prisma.outboxEvent.findMany();
+    expect(events).toHaveLength(1);
   });
 
-  it("queues exactly once under 10 concurrent duplicate requests", async () => {
+  it("creates only one charge and event for 10 concurrent requests", async () => {
     const app = createApp();
 
     const payload = {
@@ -135,12 +126,13 @@ describe("POST /charges", () => {
       expect(res.body.jobId).toBe(responses[0].body.jobId);
     }
 
-    expect(paymentQueue.add).toHaveBeenCalledTimes(1);
-
     const charges = await prisma.charge.findMany({
       where: { idempotencyKey: "k-race" },
     });
 
+    const events = await prisma.outboxEvent.findMany();
+
     expect(charges).toHaveLength(1);
+    expect(events).toHaveLength(1);
   });
 });

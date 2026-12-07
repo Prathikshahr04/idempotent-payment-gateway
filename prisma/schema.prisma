@@ -36,3 +36,14 @@ model Charge {
   status            String // "pending" | "succeeded" | "failed"
   createdAt         DateTime @default(now())
 }
+model OutboxEvent {
+  id          String    @id @default(uuid())
+  eventKey    String    @unique
+  eventType   String
+  payload     Json
+  status      String    @default("pending")
+  attempts    Int       @default(0)
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+}

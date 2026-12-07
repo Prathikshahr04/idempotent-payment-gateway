@@ -1,3 +1,4 @@
+
 import chargesRouter from "./routes/charges.js";
 import express, { type Request, type Response } from "express";
 import { z } from "zod";
@@ -9,7 +10,6 @@ import { IdempotencyConflictError } from "./errors.js";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import type { PaymentProcessor } from "./paymentProcessor.js";
-import { paymentQueue } from "./queues/paymentQueue.js";
 
 const chargeSchema = z.object({
   amount: z.number().int().positive(),
@@ -54,47 +54,44 @@ export function createApp(processor: PaymentProcessor = new FakeProcessor()) {
         key,
         payload,
         async () => {
-          const charge = await prisma.charge.create({
-            data: {
-              idempotencyKey: key,
-              processorChargeId: null,
-              amount,
-              currency: currency.toUpperCase(),
-              customerId,
-              status: "pending",
-            },
-          });
-
           const jobId = createHash("sha256")
             .update(key)
             .digest("hex");
 
-          try {
-            await paymentQueue.add(
-              "process-payment",
-              {
-                chargeId: charge.id,
-                amount,
-                currency,
-                customerId,
+          // Save the payment and outbox event atomically.
+          await prisma.$transaction(async (tx) => {
+            const charge = await tx.charge.create({
+              data: {
                 idempotencyKey: key,
+                processorChargeId: null,
+                amount,
+                currency: currency.toUpperCase(),
+                customerId,
+                status: "pending",
               },
-              { jobId },
-            );
-          } catch (error) {
-            await prisma.charge.update({
-              where: { id: charge.id },
-              data: { status: "failed" },
             });
-            throw error;
-          }
+
+            await tx.outboxEvent.create({
+              data: {
+                eventKey: `payment:${jobId}`,
+                eventType: "payment.process",
+                payload: {
+                  chargeId: charge.id,
+                  amount,
+                  currency: currency.toUpperCase(),
+                  customerId,
+                  idempotencyKey: key,
+                },
+              },
+            });
+          });
 
           return {
             status: 202,
             body: {
-              chargeId: charge.id,
+              chargeId: undefined,
               jobId,
-              status: "queued",
+              status: "accepted",
               message: "Payment accepted for background processing",
             },
           };
